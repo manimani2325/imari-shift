@@ -41,6 +41,8 @@ const toStr = (y,m,d) => `${y}-${String(m+1).padStart(2,"0")}-${String(d).padSta
 const getDow = (y,m,d) => new Date(y,m,d).getDay();
 const isHol  = (y,m,d) => HOLIDAYS.has(toStr(y,m,d));
 const isSpec = (y,m,d) => { const w=getDow(y,m,d); return w===0||w===5||w===6||isHol(y,m,d); };
+// 平日＝月〜金のうち祝日でない日。土日祝は平日以外として扱う
+const isWeekday = (y,m,d) => { const w=getDow(y,m,d); return w!==0&&w!==6&&!isHol(y,m,d); };
 const daysIn = (y,m)   => new Date(y,m+1,0).getDate();
 const isClosed=(y,m,d) => { const w=getDow(y,m,d); return w===2||w===3; };
 // 2026年7月16日のみ👘マークを選択可能にする特別日
@@ -60,6 +62,45 @@ const byTimeStr=(a,b)=>{const da=slotDisplayTime(a),db=slotDisplayTime(b);return
 // 追加枠の名称・終了時間メタ情報を表示用に整形
 const slotTimeRange=(t,meta)=>{const start=slotDisplayTime(t);return meta?.end?`${start}〜${meta.end}`:`${start}〜`;};
 const slotNameTag=meta=>meta?.name?.trim()?` (${meta.name.trim()})`:'';
+
+// ── 注意書き
+// シフトの中身から毎回組み立てるので、自動生成の直後でも手で直した後でも
+// 同じ基準で出る。出すのは次の3種類だけ。
+//   ・前日の夜に入っていて翌日の朝にも入っている → 「夜朝連続」
+//   ・同じ日の朝と夜の両方に入っている           → 「朝夜連続」
+//   ・新人(J)が平日以外（土日祝）の夜に入っている → 「新人検討」
+// 「朝」は朝・朝仕込、および朝/仕込みの時間帯に置かれた追加枠を指す。
+const dayAssignments=(day,configuredSlots)=>{
+  const daytime=new Set(),night=new Set();
+  if(!day) return {daytime,night};
+  [...(day.morning||[]),...(day.prep||[])].forEach(id=>{if(id!=null&&id!=='_EMPTY_') daytime.add(String(id));});
+  Object.entries(day.night||{}).forEach(([t,id])=>{
+    if(id==null||id==='_NULL_') return;
+    const isConfigured=(configuredSlots||[]).includes(t);
+    const cat=isConfigured?'night':extraSlotCategory(t);
+    (cat==='night'?night:daytime).add(String(id));
+  });
+  return {daytime,night};
+};
+function computeDayWarnings(d,shifts,staffArr,nightSlotConfig,year,month){
+  const day=shifts?.[d];
+  if(!day) return [];
+  const nameOf=id=>{const s=staffArr.find(x=>String(x.id)===String(id));return s?s.name:null;};
+  const gradeOf=id=>{const s=staffArr.find(x=>String(x.id)===String(id));return s?s.grade:null;};
+  const cur=dayAssignments(day,nightSlotConfig?.[d]);
+  const prev=dayAssignments(shifts?.[d-1],nightSlotConfig?.[d-1]);
+  const out=[],seen=new Set();
+  const add=(id,label)=>{
+    const nm=nameOf(id); if(!nm) return;
+    const line=`${nm}：${label}`;
+    if(seen.has(line)) return;
+    seen.add(line); out.push(line);
+  };
+  cur.daytime.forEach(id=>{ if(prev.night.has(id)) add(id,"夜朝連続"); });
+  cur.daytime.forEach(id=>{ if(cur.night.has(id)) add(id,"朝夜連続"); });
+  if(!isWeekday(year,month,d)) cur.night.forEach(id=>{ if(gradeOf(id)==="J") add(id,"新人検討"); });
+  return out;
+}
 
 // ── 候補ウェイト計算（1日単位ではなく重み付き）
 // 朝:1, 朝仕込:2, 夜:1, 朝+夜:1, 朝仕込+夜:2
@@ -205,7 +246,6 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
       }
       result[d]={morning:[],prep:[],night:{},aisani:aisaniId,kitchen:null};
       shortage[d]={morning:0,prep:0,night:{},aisani:aisaniShortage,kitchen:0};
-      warnings[d]=[];
       continue;
     }
 
@@ -213,7 +253,6 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
     if(morningClosed){
       const dayR={morning:[],prep:[],night:{},aisani:null,kitchen:null};
       const dayS={morning:0,prep:0,night:{},aisani:0,kitchen:0};
-      const dayW=[];
       const slots=nightSlotConfig[d]||[];
       const prevNight=new Set(d>1?Object.values(result[d-1]?.night||{}).filter(Boolean):[]);
 
@@ -243,13 +282,11 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
       });
       result[d]=dayR;
       shortage[d]=dayS;
-      warnings[d]=dayW;
       continue;
     }
     const spec=isSpec(year,month,d);
     const dayR={morning:[],prep:[],night:{},aisani:null,kitchen:null};
     const dayS={morning:0,prep:0,night:{},aisani:0,kitchen:0};
-    const dayW=[];
     const slots=nightSlotConfig[d]||[];
 
     const prevNight=new Set(d>1?Object.values(result[d-1]?.night||{}).filter(Boolean):[]);
@@ -286,7 +323,6 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
       morningTarget=2; prepMode="none";
     }
 
-    if(pPick[0]&&prevNight.has(pPick[0].id)) dayW.push(`${pPick[0].name}：前日夜→仕込み（人手不足）`);
     dayR.prep=pPick.map(s=>s.id);
     pPick.forEach(s=>addWorked(s,d,'prep'));
     dayS.prep=Math.max(0,1-pPick.length);
@@ -299,7 +335,6 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
     const mAll=staff.filter(s=>isAvail(s.id,`${d}_morning`)&&!dayR.prep.includes(s.id));
     const mCands=mStrict.length>=morningTarget?mStrict:mAll;
     const mPick=pick(mCands,morningTarget,{maxJunior:1,balanceMode:'morning',maxFlagged:1,needSeniorIfFlagged:true,lateBias:true});
-    mPick.forEach(s=>{ if(prevNight.has(s.id)) dayW.push(`${s.name}：前日夜→朝（人手不足）`); });
     dayR.morning=mPick.map(s=>s.id);
     mPick.forEach(s=>addWorked(s,d,'morning'));
     dayS.morning=Math.max(0,morningTarget-mPick.length);
@@ -369,16 +404,16 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
       const maxJ=nightHasJunior?0:1;
 
       let nCands=baseCands(false,false);
-      let relaxed="";
-      if(!nCands.length){ nCands=baseCands(false,true); relaxed="朝夜連続"; }
-      if(!nCands.length){ nCands=baseCands(true,false); relaxed="新人特別夜"; }
-      if(!nCands.length){ nCands=baseCands(true,true); relaxed="朝夜連続+新人特別夜"; }
+      // 人手が足りないときは条件を順に緩めて候補を探す（緩めたこと自体はマークしない）
+      if(!nCands.length) nCands=baseCands(false,true);
+      if(!nCands.length) nCands=baseCands(true,false);
+      if(!nCands.length) nCands=baseCands(true,true);
 
       const nPick=pick(nCands,1,{maxJunior:maxJ,needSeniorIfJunior:!nightHasJunior,balanceMode:'night'});
       if(nPick[0]){
         addWorked(nPick[0],d,'night');
         assignedNight.add(nPick[0].id);
-        nightPickResults.push({slotTime,person:nPick[0],relaxed});
+        nightPickResults.push({slotTime,person:nPick[0]});
       } else {
         dayS.night[slotTime]=1;
       }
@@ -388,20 +423,13 @@ function generateShifts(staff, year, month, avail, nightSlotConfig, aisaniConfig
     const sortedSlots=[...nightPickResults.map(r=>r.slotTime)].sort((a,b)=>NIGHT_ORDER.indexOf(a)-NIGHT_ORDER.indexOf(b));
     const sortedByGrade=[...nightPickResults].sort((a,b)=>GRADES.indexOf(b.person.grade)-GRADES.indexOf(a.person.grade));
     sortedSlots.forEach((slotTime,i)=>{
-      const{person,relaxed}=sortedByGrade[i];
+      const{person}=sortedByGrade[i];
       dayR.night[slotTime]=person.id;
       dayS.night[slotTime]=0;
-      if(relaxed){
-        const r=[];
-        if(morningW.has(person.id)) r.push("朝夜連続");
-        if(isJunior(person.grade)&&spec) r.push("新人特別夜");
-        if(r.length) dayW.push(`${person.name}：${r.join("・")}（人手不足）`);
-      }
     });
 
     result[d]=dayR;
     shortage[d]=dayS;
-    warnings[d]=dayW;
   }
 
   // 勤務実績カウント: 朝仕込み(_prep avail)=1.5, 朝=1, 仕込みのみ=1, 夜=1, アイサニ/キッチン=1
@@ -2805,7 +2833,7 @@ export default function App(){
                     const extraPrepSlots=allExtraSlots.filter(t=>extraSlotCategory(t)==='prep').sort(byTimeStr);
                     const customNightSlots=allExtraSlots.filter(t=>extraSlotCategory(t)==='night').sort(byTimeStr);
                     const sh=(result.shortage&&result.shortage[d])||{};
-                    const warns=(result.warnings&&result.warnings[d])||[];
+                    const warns=computeDayWarnings(d,result.shifts,staff,nightSlotConfig,year,month);
                     const kitOn=kitchenConfig[d]?.enabled;
                     const totalS=(morningClosed?0:(sh.morning||0))+(sh.prep||0)+slots.reduce((s,t)=>s+(sh.night?.[t]||0),0)+allExtraSlots.reduce((s,t)=>s+(sh.night?.[t]||0),0)+(aiOn?sh.aisani||0:0)+(kitOn?sh.kitchen||0:0);
                     const bc=totalS>0?"rgba(192,57,43,0.2)":warns.length?"rgba(184,134,11,0.2)":hol?"rgba(184,134,11,0.12)":dow===0?"rgba(192,57,43,0.1)":dow===6?"rgba(27,42,94,0.1)":"rgba(139,26,26,0.06)";
@@ -2817,8 +2845,7 @@ export default function App(){
                           </span>
                           {allClosed&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(139,26,26,0.06)",color:"#8c7b6b",fontWeight:700,border:"1px solid rgba(139,26,26,0.12)"}}>{manualClosed?"休業日":"定休日"}</span>}
                           {morningClosed&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(234,88,12,0.08)",color:"#ea580c",fontWeight:700,border:"1px solid rgba(234,88,12,0.2)"}}>朝営業休み</span>}
-                          {!allClosed&&!morningClosed&&isSpec(year,month,d)&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(184,134,11,0.08)",color:"#b8860b",fontWeight:700,border:"1px solid rgba(184,134,11,0.2)"}}>特別夜</span>}
-                          {totalS>0&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(192,57,43,0.08)",color:"#c0392b",fontWeight:700,border:"1px solid rgba(192,57,43,0.2)"}}>⚠ 不足{totalS}名</span>}
+                                                    {totalS>0&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(192,57,43,0.08)",color:"#c0392b",fontWeight:700,border:"1px solid rgba(192,57,43,0.2)"}}>⚠ 不足{totalS}名</span>}
                           {warns.length>0&&<span style={{fontSize:9,padding:"3px 8px",borderRadius:6,background:"rgba(184,134,11,0.06)",color:"#b8860b",fontWeight:700,border:"1px solid rgba(184,134,11,0.18)"}}>⚡ 例外あり</span>}
                         </div>
                         {warns.length>0&&(
