@@ -40,9 +40,8 @@ const DOW_JP = ["日","月","火","水","木","金","土"];
 const toStr = (y,m,d) => `${y}-${String(m+1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
 const getDow = (y,m,d) => new Date(y,m,d).getDay();
 const isHol  = (y,m,d) => HOLIDAYS.has(toStr(y,m,d));
+// 金・土・日・祝。新人の夜を見直す対象日
 const isSpec = (y,m,d) => { const w=getDow(y,m,d); return w===0||w===5||w===6||isHol(y,m,d); };
-// 平日＝月〜金のうち祝日でない日。土日祝は平日以外として扱う
-const isWeekday = (y,m,d) => { const w=getDow(y,m,d); return w!==0&&w!==6&&!isHol(y,m,d); };
 const daysIn = (y,m)   => new Date(y,m+1,0).getDate();
 const isClosed=(y,m,d) => { const w=getDow(y,m,d); return w===2||w===3; };
 // 2026年7月16日のみ👘マークを選択可能にする特別日
@@ -68,7 +67,7 @@ const slotNameTag=meta=>meta?.name?.trim()?` (${meta.name.trim()})`:'';
 // 同じ基準で出る。出すのは次の3種類だけ。
 //   ・前日の夜に入っていて翌日の朝にも入っている → 「夜朝連続」
 //   ・同じ日の朝と夜の両方に入っている           → 「朝夜連続」
-//   ・新人(J)が平日以外（土日祝）の夜に入っている → 「新人検討」
+//   ・新人(J)が平日以外（金土日祝）の夜に入っている → 「新人検討」
 // 「朝」は朝・朝仕込、および朝/仕込みの時間帯に置かれた追加枠を指す。
 const dayAssignments=(day,configuredSlots)=>{
   const daytime=new Set(),night=new Set();
@@ -98,7 +97,7 @@ function computeDayWarnings(d,shifts,staffArr,nightSlotConfig,year,month){
   };
   cur.daytime.forEach(id=>{ if(prev.night.has(id)) add(id,"夜朝連続"); });
   cur.daytime.forEach(id=>{ if(cur.night.has(id)) add(id,"朝夜連続"); });
-  if(!isWeekday(year,month,d)) cur.night.forEach(id=>{ if(gradeOf(id)==="J") add(id,"新人検討"); });
+  if(isSpec(year,month,d)) cur.night.forEach(id=>{ if(gradeOf(id)==="J") add(id,"新人検討"); });
   return out;
 }
 
